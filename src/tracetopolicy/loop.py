@@ -4,7 +4,8 @@ Each cycle:
   1. harvest fresh traces with the *currently promoted* model on live traffic,
   2. auto-label them into SFT / DPO datasets,
   3. run a small incremental SFT + DPO,
-  4. evaluate the candidate and the incumbent on the regression suite,
+  4. evaluate the candidate and the incumbent on the regression suite: the dev split,
+     which is never used for training,
   5. promote only if final accuracy improves, no failure mode regresses by more
      than ``mode_regression_abs`` tasks, and cost/task does not rise by more than
      ``cost_tolerance_pct`` percent; otherwise roll back with a recorded reason.
@@ -179,7 +180,14 @@ def _write_jsonl(path: str, rows: list[dict]) -> None:
 # --------------------------------------------------------------------------- #
 # One cycle
 # --------------------------------------------------------------------------- #
-def run_cycle(cycle_idx: int, reg: dict, live_tasks: list[dict], degrade: bool, cfg: dict) -> dict:
+def run_cycle(
+    cycle_idx: int,
+    reg: dict,
+    live_tasks: list[dict],
+    gate_tasks: list[dict],
+    degrade: bool,
+    cfg: dict,
+) -> dict:
     from .agent import NL2SQLAgent
     from .inference import get_generator_with_fallback
     from .warehouse import connect
@@ -192,7 +200,7 @@ def run_cycle(cycle_idx: int, reg: dict, live_tasks: list[dict], degrade: bool, 
 
     current_version = reg["current"]
     current_entry = _get_version(reg, current_version)
-    current_adapter = current_entry.get("adapter")
+    current_adapter = current_entry.get("promoted_adapter")
 
     # 1. harvest live traces with the incumbent
     gen, _ = get_generator_with_fallback(
@@ -275,8 +283,8 @@ def run_cycle(cycle_idx: int, reg: dict, live_tasks: list[dict], degrade: bool, 
     dpo_card = train_dpo(dpo_yaml)
 
     # 4. regression-suite eval: candidate vs incumbent
-    prev_eval = _eval_adapter(mcfg.base_model, current_adapter, con, live_tasks, cfg, seed=1234)
-    new_eval = _eval_adapter(mcfg.base_model, dpo_out, con, live_tasks, cfg, seed=1234)
+    prev_eval = _eval_adapter(mcfg.base_model, current_adapter, con, gate_tasks, cfg, seed=1234)
+    new_eval = _eval_adapter(mcfg.base_model, dpo_out, con, gate_tasks, cfg, seed=1234)
 
     # 5. gate
     promote, reasons, details = gate(prev_eval["metrics"], new_eval["metrics"], thresholds)
@@ -350,7 +358,9 @@ def run_cycles(cycles: int = 2, config_path: str | None = None) -> dict:
     from .splits import get_splits, load_tasks
 
     tasks_all = load_tasks()
-    train_ids = set(get_splits()["train"])
+    splits = get_splits()
+    train_ids = set(splits["train"])
+    gate_tasks = [t for t in tasks_all if t["task_id"] in set(splits["dev"])]
     train_tasks = [t for t in tasks_all if t["task_id"] in train_ids]
     n_live = int(cfg.get("live_tasks", 20))
     live_tasks = train_tasks[:n_live]
@@ -376,7 +386,7 @@ def run_cycles(cycles: int = 2, config_path: str | None = None) -> dict:
         # alternate: odd cycles are healthy, even cycles are degraded to force a rollback
         degrade = bool(cfg.get("degrade_even_cycles", True)) and (i % 2 == 0)
         print(f"\n[loop] === cycle {i} (degrade={degrade}) ===", flush=True)
-        entry = run_cycle(i, reg, live_tasks, degrade=degrade, cfg=cfg)
+        entry = run_cycle(i, reg, live_tasks, gate_tasks, degrade=degrade, cfg=cfg)
         history.append(entry)
 
     out = {

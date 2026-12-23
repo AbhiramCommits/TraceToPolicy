@@ -39,12 +39,14 @@ FAILURE_MODES = [
 
 _FORBIDDEN = re.compile(
     r"\b(insert|update|delete|drop|create|alter|attach|detach|copy|export|import|"
-    r"truncate|grant|revoke|pragma|vacuum|use|call|merge|replace)\b",
+    r"truncate|grant|revoke|pragma|vacuum|use|call|merge|replace(?!\s*\())\b",
     re.IGNORECASE,
 )
 
+DIALECT_NAMES = {"duckdb": "DuckDB", "sqlite": "SQLite"}
+
 SYSTEM_PROMPT = (
-    "You are an expert analytics engineer writing DuckDB SQL. "
+    "You are an expert analytics engineer writing {dialect} SQL. "
     "Reply with exactly one read-only SELECT query. "
     "Output ONLY the SQL — no explanation, no markdown, no backticks. "
     "Use the real table and column names from the schema. Never modify data."
@@ -67,7 +69,7 @@ def schema_text(conn) -> str:
     return "\n".join(lines)
 
 
-def check_select_only(sql: str) -> tuple[bool, str | None]:
+def check_select_only(sql: str, dialect: str = "duckdb") -> tuple[bool, str | None]:
     """Return ``(allowed, reason)``. Only single read-only SELECT statements pass."""
     stripped = sql.strip().rstrip(";").strip()
     if not stripped:
@@ -82,9 +84,9 @@ def check_select_only(sql: str) -> tuple[bool, str | None]:
     if _FORBIDDEN.search(re.sub(r"'[^']*'", "''", lowered)):
         return False, "write / DDL keywords are not allowed"
     try:
-        parsed = sqlglot.parse(stripped, read="duckdb")
+        parsed = sqlglot.parse(stripped, read=dialect)
     except Exception as exc:  # noqa: BLE001
-        return False, f"could not parse SQL as DuckDB: {exc}"
+        return False, f"could not parse SQL as {DIALECT_NAMES[dialect]}: {exc}"
     if len(parsed) != 1:
         return False, "multiple statements are not allowed"
     root = parsed[0]
@@ -113,9 +115,9 @@ def extract_sql(text: str) -> str:
     return text
 
 
-def _has_clause(sql: str, kind: str) -> bool:
+def _has_clause(sql: str, kind: str, dialect: str = "duckdb") -> bool:
     try:
-        tree = sqlglot.parse_one(sql, read="duckdb")
+        tree = sqlglot.parse_one(sql, read=dialect)
     except Exception:
         return False
     if kind == "join":
@@ -134,6 +136,7 @@ def classify_failure(
     result: QueryResult,
     gold_sql: str,
     guardrail_blocked: bool,
+    dialect: str = "duckdb",
 ) -> str:
     """Assign one of :data:`FAILURE_MODES` to an attempt."""
     if guardrail_blocked:
@@ -142,7 +145,7 @@ def classify_failure(
         return "timeout"
     if not result.ok:
         err = (result.error or "").lower()
-        if "table with name" in err or "does not exist" in err:
+        if "table with name" in err or "does not exist" in err or "no such table" in err:
             return "wrong_table"
         if "parser" in err or "syntax" in err or "unexpected" in err:
             return "syntax_error"
@@ -151,9 +154,11 @@ def classify_failure(
         return "syntax_error"
     if result.row_count == 0:
         return "empty_result"
-    if _has_clause(gold_sql, "join") and not _has_clause(sql, "join"):
+    if _has_clause(gold_sql, "join", dialect) and not _has_clause(sql, "join", dialect):
         return "missing_join"
-    if _has_clause(gold_sql, "aggregation") and not _has_clause(sql, "aggregation"):
+    if _has_clause(gold_sql, "aggregation", dialect) and not _has_clause(
+        sql, "aggregation", dialect
+    ):
         return "bad_aggregation"
     if len(sql) < 0.5 * len(gold_sql):
         return "wrong_filter"
@@ -182,6 +187,7 @@ class TraceRecord:
     completion_tokens: int
     failure_mode: str
     guardrail_blocked: bool = False
+    generation_latency_ms: float = 0.0
     timestamp: float = field(default_factory=time.time)
 
     def to_json(self) -> dict:
@@ -189,7 +195,12 @@ class TraceRecord:
 
 
 class NL2SQLAgent:
-    """Runs the propose/execute/repair loop and emits trace records."""
+    """Runs the propose/execute/repair loop and emits trace records.
+
+    With ``gold_feedback`` a query that runs but returns the wrong result is retried, which
+    needs the gold answer. That is fine for collecting training traces. Evaluation must turn
+    it off: then the first query that runs and returns rows is the agent's answer.
+    """
 
     def __init__(
         self,
@@ -199,6 +210,11 @@ class NL2SQLAgent:
         timeout_s: float = 10.0,
         model_name: str | None = None,
         max_new_tokens: int = 192,
+        gold_feedback: bool = True,
+        dialect: str = "duckdb",
+        schema: str | None = None,
+        execute=run_sql,
+        equal=results_equal,
     ):
         self.generator = generator
         self.conn = conn
@@ -206,22 +222,28 @@ class NL2SQLAgent:
         self.timeout_s = timeout_s
         self.model_name = model_name or getattr(generator, "name", "model")
         self.max_new_tokens = max_new_tokens
-        self.schema = schema_text(conn)
+        self.gold_feedback = gold_feedback
+        self.dialect = dialect
+        self.schema = schema if schema is not None else schema_text(conn)
+        self.execute = execute
+        self.equal = equal
 
     # -- prompt construction -------------------------------------------------
     def _initial_messages(self, question: str) -> list[dict]:
         user = (
-            f"Database schema (DuckDB):\n{self.schema}\n\n"
+            f"Database schema ({DIALECT_NAMES[self.dialect]}):\n{self.schema}\n\n"
             f"Question: {question}\n\n"
             "Write a single read-only SELECT query that answers the question."
         )
         return [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT.format(dialect=DIALECT_NAMES[self.dialect]),
+            },
             {"role": "user", "content": user},
         ]
 
-    @staticmethod
-    def _feedback(sql: str, status: str, error: str | None, rows: int) -> str:
+    def _feedback(self, sql: str, status: str, error: str | None, rows: int) -> str:
         if status == "guardrail_block":
             return (
                 f"The query was rejected by the read-only guardrail: {error}. "
@@ -231,7 +253,8 @@ class NL2SQLAgent:
             return "The query timed out. Rewrite it to be more efficient."
         if status == "error":
             return (
-                f"The query failed with this DuckDB error:\n{error}\nFix it and return a new query."
+                f"The query failed with this {DIALECT_NAMES[self.dialect]} error:\n{error}\n"
+                "Fix it and return a new query."
             )
         if rows == 0:
             return "The query ran but returned no rows. Reconsider joins, filters and date ranges."
@@ -284,13 +307,15 @@ class NL2SQLAgent:
             for st, gen in zip(active, gens, strict=True):
                 task = st["task"]
                 sql = extract_sql(gen.text or "")
-                allowed, reason = check_select_only(sql) if sql else (False, "no SQL produced")
+                allowed, reason = (
+                    check_select_only(sql, self.dialect) if sql else (False, "no SQL produced")
+                )
                 if sql and allowed:
-                    result = run_sql(self.conn, sql, timeout_s=self.timeout_s)
+                    result = self.execute(self.conn, sql, timeout_s=self.timeout_s)
                     status = "timeout" if result.timed_out else ("ok" if result.ok else "error")
-                    correct = result.ok and results_equal(result, st["gold"])
+                    correct = result.ok and self.equal(result, st["gold"])
                     failure_mode = classify_failure(
-                        sql, result, task["gold_sql"], guardrail_blocked=False
+                        sql, result, task["gold_sql"], False, self.dialect
                     )
                     if correct:
                         failure_mode = "correct"
@@ -325,12 +350,14 @@ class NL2SQLAgent:
                     completion_tokens=gen.completion_tokens,
                     failure_mode=failure_mode,
                     guardrail_blocked=(status == "guardrail_block"),
+                    generation_latency_ms=gen.latency_ms,
                 )
                 records.append(rec)
                 st["records"].append(rec)
                 st["turn"] = turn + 1
 
-                if correct or turn == self.max_turns - 1:
+                answered = correct if self.gold_feedback else (status == "ok" and row_count > 0)
+                if answered or turn == self.max_turns - 1:
                     st["done"] = True
                 else:
                     st["messages"] = st["messages"] + [

@@ -34,3 +34,6 @@ wandb/
 .DS_Store
 .idea/
 .vscode/
+
+# BIRD mini-dev questions and databases (CC BY-SA 4.0), fetched by tracetopolicy.bird
+data/bird/

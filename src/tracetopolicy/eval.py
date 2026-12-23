@@ -56,16 +56,13 @@ def _per_task_metrics(records: list[dict], task_id: str) -> dict:
     recs = [r for r in records if r["task_id"] == task_id]
     recs.sort(key=lambda r: r["turn"])
     turn1_correct = bool(recs[0]["correct"]) if recs else False
-    final_correct = any(r["correct"] for r in recs)
-    turns_to_success = 0
-    for r in recs:
-        if r["correct"]:
-            turns_to_success = r["turn"] + 1
-            break
+    # The last attempt is the answer; an earlier correct one does not count.
+    final_correct = bool(recs[-1]["correct"]) if recs else False
+    turns_to_success = recs[-1]["turn"] + 1 if final_correct else 0
     violations = sum(1 for r in recs if r["guardrail_blocked"])
     prompt_tokens = sum(r["prompt_tokens"] for r in recs)
     completion_tokens = sum(r["completion_tokens"] for r in recs)
-    latency = sum(r["latency_ms"] for r in recs)
+    latency = sum(r["latency_ms"] + r.get("generation_latency_ms", 0.0) for r in recs)
     final_mode = recs[-1]["failure_mode"] if recs else "empty_result"
     return {
         "task_id": task_id,
@@ -104,6 +101,7 @@ def run_variant(
         timeout_s=timeout_s,
         model_name=model_name,
         max_new_tokens=generator_max_new_tokens(generator),
+        gold_feedback=False,
     )
     records = agent.run_tasks(
         tasks,

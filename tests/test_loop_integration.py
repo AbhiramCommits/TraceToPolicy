@@ -23,7 +23,10 @@ def test_run_cycles_promote_then_rollback(tmp_path, monkeypatch):
     monkeypatch.setattr(train_sft, "main", lambda cfg: {"stage": "sft", "wall_clock_minutes": 0.0})
     monkeypatch.setattr(train_dpo, "main", lambda cfg: {"stage": "dpo", "wall_clock_minutes": 0.0})
 
+    calls = []
+
     def fake_eval(base, adapter, con, tasks, cfg, seed):
+        calls.append((adapter, {t["task_id"] for t in tasks}))
         if adapter is None:
             m = {
                 "accuracy_final": 0.5,
@@ -59,3 +62,9 @@ def test_run_cycles_promote_then_rollback(tmp_path, monkeypatch):
     assert out["final_current"] == "v1"
     assert "improved" in out["cycles"][0]["reasons"][0]
     assert any("did not improve" in r for r in out["cycles"][1]["reasons"])
+    # The gate uses the dev split, never the tasks the candidate trained on.
+    assert all(ids == set(get_splits()["dev"]) for _, ids in calls)
+    # After a promotion the promoted adapter is the incumbent, not the base model.
+    incumbents = [adapter for adapter, _ in calls[::2]]
+    assert incumbents[0] is None
+    assert "cycle1" in incumbents[1]

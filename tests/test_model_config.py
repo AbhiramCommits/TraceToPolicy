@@ -34,3 +34,16 @@ def test_to_dict_and_hardware_summary():
     assert d["tier"] == "cpu_apple"
     hw = hardware_summary()
     assert "machine" in hw and "python" in hw
+
+
+def test_24gb_card_gets_the_7b_tier(monkeypatch):
+    import types
+
+    import torch
+
+    monkeypatch.delenv("TRACETOPOLICY_TIER", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    # An RTX 4090 reports 23.5 GiB.
+    props = types.SimpleNamespace(total_memory=int(23.5 * 1024**3))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    assert resolve_model_config().tier == "cuda_24gb"
