@@ -70,10 +70,12 @@ def render_dashboard(out_path: str = "results/dashboard.html") -> str:
     rows_loop = ""
     for c in loop.get("cycles", []):
         gd = c.get("gate_details", {})
+        rise = gd.get("cost_rise_pct")
+        cost = "n/a" if rise is None else f"{rise:+.1f}%"
         rows_loop += (
             f"<tr><td>{c.get('version')}</td><td>{c.get('decision')}</td>"
             f"<td>{gd.get('prev_accuracy_final', 0):.3f} &rarr; {gd.get('new_accuracy_final', 0):.3f}</td>"
-            f"<td>{gd.get('cost_rise_pct', 0):+.1f}%</td>"
+            f"<td>{cost}</td>"
             f"<td>{c.get('drift', {}).get('max_psi', 0):.3f}</td>"
             f"<td>{'; '.join(c.get('reasons', []))}</td></tr>"
         )
@@ -111,7 +113,7 @@ def render_dashboard(out_path: str = "results/dashboard.html") -> str:
 <table><tr><th>version</th><th>parent</th><th>decision</th><th>created</th><th>reason</th></tr>{rows_registry}</table>
 
 <h2>Continuous-learning cycles</h2>
-<table><tr><th>version</th><th>decision</th><th>accuracy (inc&rarr;cand)</th><th>cost delta</th><th>drift PSI</th><th>reasons</th></tr>{rows_loop}</table>
+<table><tr><th>version</th><th>decision</th><th>accuracy (inc&rarr;cand)</th><th>tokens per solved task</th><th>drift PSI</th><th>reasons</th></tr>{rows_loop}</table>
 
 <h2>Datasets</h2>
 <p class="muted">traces={datasets.get('traces', 'n/a')} &middot; SFT examples={datasets.get('sft_examples', 'n/a')}

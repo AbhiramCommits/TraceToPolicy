@@ -6,9 +6,7 @@ Each cycle:
   3. run a small incremental SFT + DPO,
   4. evaluate the candidate and the incumbent on the regression suite: the dev split,
      which is never used for training,
-  5. promote only if final accuracy improves, no failure mode regresses by more
-     than ``mode_regression_abs`` tasks, and cost/task does not rise by more than
-     ``cost_tolerance_pct`` percent; otherwise roll back with a recorded reason.
+  5. promote only if the gate agrees; otherwise keep the old model and record why.
 
 The registry at ``artifacts/registry.json`` records every version, its parent,
 gate decision, reasons and metrics.
@@ -19,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import Counter
 
 from .drift import compute_drift, load_traces
 from .labeling import label_all
@@ -27,7 +26,7 @@ from .training_utils import load_yaml, write_json
 
 REGISTRY_PATH = "artifacts/registry.json"
 SEED_TRACES = "data/traces_train.jsonl"
-DEFAULT_THRESHOLDS = {"cost_tolerance_pct": 25.0, "mode_regression_abs": 2}
+DEFAULT_THRESHOLDS = {"cost_tolerance_pct": 25.0, "broken_per_mode": 2}
 
 
 # --------------------------------------------------------------------------- #
@@ -59,60 +58,48 @@ def _get_version(reg: dict, version: str) -> dict:
 # Promotion gate
 # --------------------------------------------------------------------------- #
 def gate(prev_metrics: dict, new_metrics: dict, thresholds: dict) -> tuple[bool, list[str], dict]:
-    """Return ``(promote, reasons, details)``.
+    """Return ``(promote, reasons, details)``. Both models must have answered the same tasks.
 
-    Promote iff final accuracy strictly improves AND no failure mode regresses
-    by more than ``mode_regression_abs`` tasks AND cost/task rises by at most
-    ``cost_tolerance_pct`` percent.
+    Promote only if the candidate solves more tasks, breaks no more than ``broken_per_mode``
+    tasks in any one way that the incumbent had solved, and uses at most
+    ``cost_tolerance_pct`` percent more tokens per solved task.
     """
-    reasons: list[str] = []
-    prev_acc = float(prev_metrics.get("accuracy_final", 0.0))
-    new_acc = float(new_metrics.get("accuracy_final", 0.0))
-    improves = new_acc > prev_acc
-    if not improves:
-        reasons.append(f"final accuracy did not improve ({prev_acc:.3f} -> {new_acc:.3f})")
+    before, after = prev_metrics["task_outcomes"], new_metrics["task_outcomes"]
+    if before.keys() != after.keys():
+        raise ValueError("the two models were not evaluated on the same tasks")
+    prev_acc, new_acc = prev_metrics["accuracy_final"], new_metrics["accuracy_final"]
+    problems = []
+    if new_acc <= prev_acc:
+        problems.append(f"final accuracy did not improve ({prev_acc:.3f} -> {new_acc:.3f})")
 
-    prev_modes = prev_metrics.get("failure_modes", {})
-    new_modes = new_metrics.get("failure_modes", {})
-    regressions = {}
-    for mode, prev_count in prev_modes.items():
-        delta = new_modes.get(mode, 0) - prev_count
-        threshold = thresholds.get("mode_regression_abs", 2)
-        if mode == "correct":
-            continue
-        if delta > threshold:
-            regressions[mode] = delta
-    if regressions:
-        reasons.append(f"failure-mode regressions exceed threshold: {regressions}")
-
-    prev_cost = float(prev_metrics.get("cost_per_task", 0.0))
-    new_cost = float(new_metrics.get("cost_per_task", 0.0))
-    cost_rise_pct = ((new_cost - prev_cost) / prev_cost * 100.0) if prev_cost else 0.0
-    if cost_rise_pct > thresholds.get("cost_tolerance_pct", 25.0):
-        reasons.append(
-            f"cost per task rose {cost_rise_pct:.1f}% (limit "
-            f"{thresholds.get('cost_tolerance_pct', 25.0)}%)"
-        )
-
-    promote = (
-        improves
-        and not regressions
-        and (cost_rise_pct <= thresholds.get("cost_tolerance_pct", 25.0))
+    broken = Counter(
+        after[task] for task in before if before[task] == "correct" and after[task] != "correct"
     )
-    if promote:
-        reasons = [
-            f"final accuracy improved {prev_acc:.3f} -> {new_acc:.3f}",
-            f"no failure-mode regression above {thresholds.get('mode_regression_abs', 2)}",
-            f"cost per task change {cost_rise_pct:+.1f}%",
-        ]
+    regressions = {m: n for m, n in broken.items() if n > thresholds["broken_per_mode"]}
+    if regressions:
+        problems.append(f"too many solved tasks now fail: {regressions}")
+
+    # A model that solves nothing has no cost per solved task to compare with.
+    cost_rise_pct = None
+    if prev_acc and new_acc:
+        prev_cost = prev_metrics["mean_tokens_per_task"] / prev_acc
+        new_cost = new_metrics["mean_tokens_per_task"] / new_acc
+        cost_rise_pct = (new_cost / prev_cost - 1) * 100
+        if cost_rise_pct > thresholds["cost_tolerance_pct"]:
+            problems.append(
+                f"tokens per solved task rose {cost_rise_pct:.1f}% "
+                f"(limit {thresholds['cost_tolerance_pct']}%)"
+            )
+
     details = {
         "prev_accuracy_final": prev_acc,
         "new_accuracy_final": new_acc,
         "accuracy_delta": new_acc - prev_acc,
         "cost_rise_pct": cost_rise_pct,
-        "mode_regressions": regressions,
+        "broken_tasks": dict(broken),
     }
-    return promote, reasons, details
+    improved = f"final accuracy improved {prev_acc:.3f} -> {new_acc:.3f}"
+    return not problems, problems or [improved], details
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +340,9 @@ def _wj_yaml(path: str, obj: dict) -> None:
 # --------------------------------------------------------------------------- #
 # Cycles
 # --------------------------------------------------------------------------- #
-def run_cycles(cycles: int = 2, config_path: str | None = None) -> dict:
+def run_cycles(
+    cycles: int = 2, config_path: str | None = None, corrupt_even_cycles: bool = True
+) -> dict:
     cfg = load_yaml(config_path) if config_path and os.path.exists(config_path) else {}
     from .splits import get_splits, load_tasks
 
@@ -382,9 +371,10 @@ def run_cycles(cycles: int = 2, config_path: str | None = None) -> dict:
         save_registry(reg)
 
     history = []
-    for i in range(1, cycles + 1):
-        # alternate: odd cycles are healthy, even cycles are degraded to force a rollback
-        degrade = bool(cfg.get("degrade_even_cycles", True)) and (i % 2 == 0)
+    first = len(reg["versions"])  # a new number, so that no earlier model is overwritten
+    for i in range(first, first + cycles):
+        # By default every second cycle trains on corrupted data, to show the gate refusing it.
+        degrade = corrupt_even_cycles and i % 2 == 0
         print(f"\n[loop] === cycle {i} (degrade={degrade}) ===", flush=True)
         entry = run_cycle(i, reg, live_tasks, gate_tasks, degrade=degrade, cfg=cfg)
         history.append(entry)

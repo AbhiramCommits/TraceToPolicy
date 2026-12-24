@@ -1,257 +1,84 @@
 # TraceToPolicy
 
-**Post-training an NL-to-SQL LLM agent on its own execution traces, with a continuous-learning loop and promotion gating.**
+An agent that answers questions with SQL, and a loop that trains it on its own attempts. Queries that return the right rows
+become training examples, wrong ones become counter-examples, and a gate decides whether the new model replaces the old one.
+No people and no other model judge the answers.
 
-TraceToPolicy runs a small open-weights instruct model as a natural-language-to-SQL agent
-against a local DuckDB warehouse, records *every* attempt as a JSONL trace (first-try
-successes, failures, and multi-turn repairs), turns those traces into SFT and DPO training
-sets using **differential execution correctness** as the reward, post-trains the model with
-LoRA, evaluates baseline vs SFT vs DPO on a held-out split with bootstrap confidence
-intervals, and then wires a scheduled retraining loop that only promotes a new model when it
-passes an eval **regression gate** — rolling back on any failure-mode or cost regression.
+**Measured with:** Qwen2.5-7B-Instruct in 4 bits with LoRA adapters, on one NVIDIA A40.
 
-No human labels and no LLM judge: the warehouse is the reward signal.
+## Results
 
----
+**Training did not make the agent better.** All intervals are 95% bootstrap intervals.
 
-## Architecture
+| Model | Test tasks solved (20) | BIRD mini-dev solved (500) | BIRD change against the base model |
+| --- | ---: | ---: | ---: |
+| Base | 55% [35, 75] | 5.8% [3.8, 7.8] | |
+| + SFT (71 examples, 5.9 min) | 55% [35, 75] | 4.2% [2.6, 6.0] | −1.6 points [−3.8, 0.6] |
+| + DPO after SFT (96 pairs, 6.3 min) | 45% [25, 65] | 5.8% [3.8, 8.0] | 0.0 points [−2.4, 2.4] |
 
-```
-        data/tasks.jsonl  (138 hand-written NL->SQL tasks, 6-table schema)
-                │
-                │  splits.py  (deterministic 70 / 15 / 15)
-                ▼
-   ┌──────────────────────────────────────────────┐
-   │ DuckDB warehouse  (warehouse.py, ~54k rows)  │
-   │ customers · products · orders · order_items  │
-   │ events · subscriptions                       │
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐        JSONL traces
-   │ NL-to-SQL agent  (agent.py)                  │  ──►  data/traces_train.jsonl
-   │ propose → execute → repair (≤3 turns)        │       (3,181 records) with
-   │ SELECT-only guardrail (sqlglot + regex)      │       failure_mode taxonomy
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐
-   │ labeling.py — differential-execution reward  │
-   │  • SFT: shortest correct SQL, repair-aware    │
-   │  • DPO: {prompt, chosen, rejected}, deduped  │
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐
-   │ train_sft.py → train_dpo.py  (TRL + PEFT)    │
-   │ LoRA (QLoRA on CUDA ≥24GB); SFT adapter is   │
-   │ the frozen DPO reference                     │
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐
-   │ eval.py — baseline vs SFT vs DPO             │
-   │ execution acc@1/@final, 10k bootstrap CIs,   │
-   │ win/tie/loss, failure-mode deltas, cost       │
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐
-   │ loop.py — continuous learning + gate         │
-   │ harvest → label → SFT/DPO → regression suite │
-   │ promotion only if accuracy improves & no     │
-   │ mode/cost regression, else rollback          │
-   │ artifacts/registry.json                      │
-   └───────────────────────┬──────────────────────┘
-                           ▼
-   ┌──────────────────────────────────────────────┐
-   │ monitoring.py (Prometheus /metrics)          │
-   │ dashboard.py  → results/dashboard.html       │
-   │ drift.py      → train/live PSI + KL          │
-   └──────────────────────────────────────────────┘
-```
+- **Test tasks** use this repo's synthetic shop database. No test question appears in the training data.
+- **[BIRD mini-dev](https://huggingface.co/datasets/birdsql/bird_mini_dev)** has 11 real SQLite databases that the agent never trained on.
+  This release rates 460 of its 500 questions "challenging", so these scores can't be compared with published ones.
+  The agent sees table and column names but no example values, which may explain part of the low score.
 
-### Modules
+The training data is the likely limit, though I did not test that: 2,236 attempts gave correct SQL for 71 of 97 training tasks, and all of it was written
+by the base model itself.
 
-| module | job |
-|---|---|
-| `model_config.py` | Detects hardware and picks the largest trainable model tier; records the choice in every artifact. |
-| `warehouse.py` | Builds the seeded DuckDB warehouse; `run_sql` (with timeout) and `results_equal` (order-insensitive, type-tolerant differential comparison). |
-| `splits.py` | Deterministic train/dev/test split + the hard leakage assertion. |
-| `agent.py` | Multi-turn propose/execute/repair loop, SELECT-only guardrail, failure-mode taxonomy, JSONL tracing. |
-| `inference.py` | One `Generator` interface; `VLLMGenerator` (CUDA) and `HFGenerator` (transformers) auto-selected. |
-| `labeling.py` | Differential-execution reward, SFT/DPO dataset construction, dedup, leakage guard. |
-| `train_sft.py` / `train_dpo.py` | LoRA/QLoRA SFT and DPO with TRL + PEFT, W&B-offline logging, model cards. |
-| `trl_patches.py` | Pure-PyTorch replacement for TRL's Triton fused LM head (so training works on CPU / Apple Silicon). |
-| `eval.py` | Held-out evaluation with 10k-sample bootstrap CIs, paired win-rate deltas, figures. |
-| `loop.py` | Continuous-learning cycles, promotion gate, registry, rollback. |
-| `drift.py` | PSI/KL between training and live trace distributions. |
-| `monitoring.py` | Prometheus counters/gauges/histograms + `/metrics` endpoint. |
-| `dashboard.py` | Static, self-contained HTML dashboard from the registry + eval history. |
-| `cli.py` | `warehouse`, `harvest`, `label`, `eval`, `loop`, `dashboard`, `info`. |
-| `airflow/dags/tracetopolicy_dag.py` | Daily DAG (harvest → label → train → gate → promote/rollback), import-safe without Airflow, also runnable as a plain CLI. |
+### The gate
 
----
+A new model must solve more of the 21 development tasks, must not break more than two solved tasks in any one way, and must not use over 25% more
+tokens per solved task.
 
-## How to run
+| Current model | New model | Decision |
+| --- | --- | --- |
+| Base (57%) | trained in loop cycle 1 (57%) | refused: no better |
+| Base (57%) | trained on deliberately wrong SQL (0%) | refused: solves fewer, breaks 12 tasks |
+| Trained on wrong SQL (0%) | Base (57%) | accepted |
+
+The third row failed at first. The old gate compared total counts of each kind of error, and refused the better model because some errors
+became more common once others were gone. It now compares task by task. No trained model has beaten the base model, so the gate has only been
+seen accepting a better model in this reversed test. All 20 combinations are in
+[`gate_matrix.json`](results/gate_matrix.json).
+
+## How it works
+
+1. **Try.** The agent writes a query, runs it on DuckDB and gets up to three attempts. Only `SELECT` is allowed.
+2. **Label.** The rows are compared with those of the reference query. The shortest correct query becomes an SFT example; a correct and a wrong
+   query for the same question become a DPO pair.
+3. **Train.** SFT first, then DPO starting from the SFT adapter.
+4. **Gate.** The new adapter is promoted or dropped, and the decision goes into a registry and a [dashboard](results/dashboard.html).
+
+`airflow/` has a daily schedule for these steps. `drift.py` compares new attempts with the training ones.
+
+## Checked and not checked
+
+- **Checked:** both training stages and the loop on a GPU, the gate in both directions, BIRD scores recounted with a separate script, and unit tests in CI.
+- **Not checked:** the Airflow schedule on a running Airflow, the vLLM backend, and real users' questions.
+
+## Run it
 
 ```bash
-make setup        # create .venv (Python 3.11) and install dependencies
-make warehouse    # build the DuckDB warehouse (~54k rows, fixed seed)
-make traces       # harvest agent traces on the train split (→ data/traces_train.jsonl)
-make label        # build SFT + DPO datasets (→ data/datasets/)
-make sft          # LoRA SFT           (→ artifacts/sft)
-make dpo          # LoRA DPO from SFT  (→ artifacts/dpo)
-make eval         # baseline vs SFT vs DPO (→ results/)
-make loop         # 2 continuous-learning cycles (→ artifacts/registry.json)
-make dashboard    # → results/dashboard.html
-make test         # fast, offline test suite
-make all          # everything, in order
+make setup warehouse traces label    # attempts and training data
+make sft dpo eval                    # train, then compare on the test tasks
+make loop                            # two cycles, the second with wrong SQL on purpose
+python -m tracetopolicy.bird fetch   # 800 MB
+python -m tracetopolicy.bird eval
+make test                            # no GPU needed
 ```
 
-Individual stages are also reachable through the CLI, e.g.:
+With 24 GB of GPU memory it trains the 7B model. Smaller GPUs get the 1.5B model, and a CPU the 0.5B one.
+[`results/README.md`](results/README.md) lists the result files.
 
-```bash
-python -m tracetopolicy.cli harvest --split train --samples-per-task 12 --out data/traces_train.jsonl
-python -m tracetopolicy.cli label   --traces data/traces_train.jsonl --outdir data/datasets
-python -m tracetopolicy.cli info
-```
+## Limitations
 
-### Hardware tiers
+- 20 test tasks and 21 development tasks only show large differences.
+- One training run per stage, with one seed.
+- The loop's "live" questions are the first 20 training tasks, so the drift alarm always fires there (PSI 9). It shows that the
+  alarm works, not that anything drifted.
 
-`resolve_model_config()` probes the runtime and picks the largest model that actually trains:
+## What I learned
 
-| tier | detected when | base model | adaptation | steps (SFT / DPO) |
-|---|---|---|---|---|
-| `cuda_24gb` | CUDA with ≥24 GB VRAM | `Qwen/Qwen2.5-7B-Instruct` | QLoRA (4-bit) | 120 / 60 |
-| `cuda_small` | CUDA with <24 GB VRAM | `Qwen/Qwen2.5-1.5B-Instruct` | LoRA | 120 / 60 |
-| `cpu_apple` | CPU / Apple Silicon only | `Qwen/Qwen2.5-0.5B-Instruct` | LoRA, reduced steps | 60 / 30 |
-
-If a model download fails, the loader retries once then falls back to the next smaller tier and
-notes it. The resolved tier is written into every `model_card.json`.
-
-**This build ran on the `cpu_apple` tier** (see below), because the machine has no CUDA GPU.
-
-### Switching inference backends
-
-`get_generator()` selects **vLLM** automatically when a CUDA GPU and the `vllm` package are
-present, otherwise the plain **transformers** backend. Force it explicitly with
-`--backend transformers|vllm`. Device and tier can be overridden with the
-`TRACETOPOLICY_DEVICE` and `TRACETOPOLICY_TIER` environment variables. On this Apple-Silicon
-build the pipeline runs on **CPU** rather than MPS: the MPS caching allocator fragments under
-long, variable-length batched generation and never returns the memory, which pushes the host
-into swap on multi-thousand-generation harvests.
-
----
-
-## Results (this build)
-
-All numbers below are read from `results/*.json`; nothing is hand-entered.
-
-**Hardware / model**
-
-| | |
-|---|---|
-| Machine | Apple M3, 8 cores, 16 GB, no CUDA (MPS present, unused) |
-| Tier | `cpu_apple` → `Qwen/Qwen2.5-0.5B-Instruct` |
-| LoRA | r=8, α=16, dropout=0.05, targets q/k/v/o/gate/up/down_proj |
-| Device / dtype | `cpu`, float32 |
-
-**Datasets**
-
-| artifact | count |
-|---|---|
-| tasks (train / dev / test) | 138 (97 / 21 / 20) |
-| traces harvested (train) | 3,181 |
-| SFT examples | 42 (5 repair-derived) |
-| DPO preference pairs | 121 over 41 tasks |
-
-Rejected samples are stratified across failure modes: `wrong_filter` 48, `guardrail_block` 39,
-`wrong_table` 13, `empty_result` 11, `syntax_error` 9, `missing_join` 1.
-
-**Training**
-
-| stage | steps | examples | loss | final reward margin | wall-clock |
-|---|---|---|---|---|---|
-| SFT | 60 | 42 | 0.366 | — | 5.3 min |
-| DPO | 12 | 121 | 0.410 | +1.44 | 1.5 min |
-
-DPO started from the SFT adapter with the (merged, frozen) SFT model as the reference
-(β=0.5). An earlier aggressive DPO run (β=0.1, lr=1e-4, 30 steps) over-optimized — reward
-margin reached +10.5 and held-out accuracy collapsed to 0.05 — so it was retuned; the numbers
-above are from the shipped conservative run.
-
-**Held-out evaluation** (test split, 20 tasks, greedy, 10k bootstrap samples)
-
-| variant | acc@1 | acc@1 95% CI | final acc | final 95% CI | turns-to-success | guardrail-violation rate | tok/task | ms/task | win/tie/loss vs baseline | win rate |
-|---|---|---|---|---|---|---|---|---|---|---|
-| baseline | 0.250 | [0.100, 0.450] | 0.250 | [0.100, 0.450] | 1.00 | 0.100 | 1030 | 4 | — | — |
-| sft | 0.250 | [0.100, 0.450] | 0.250 | [0.100, 0.450] | 1.00 | 0.200 | 999 | 7 | 1 / 18 / 1 | 0.050 |
-| dpo | 0.200 | [0.050, 0.400] | 0.250 | [0.050, 0.450] | 1.20 | 0.157 | 1012 | 4 | 2 / 16 / 2 | 0.100 |
-
-On this tier the post-training is **effectively neutral on the held-out split**: the point
-estimates match baseline and every bootstrap CI overlaps heavily. DPO is the least destructive
-of the two — it keeps final accuracy at 0.250, resolves one previously-empty result and adds
-one guardrail block, and slightly lowers token cost relative to SFT.
-
-**Per-failure-mode delta vs baseline** (negative = improved)
-
-| variant | correct | syntax_error | wrong_table | missing_join | bad_aggregation | wrong_filter | empty_result | timeout | guardrail_block |
-|---|---|---|---|---|---|---|---|---|---|
-| sft | 0 | 0 | −1 | 0 | 0 | +2 | −1 | 0 | 0 |
-| dpo | 0 | 0 | 0 | 0 | 0 | 0 | −1 | 0 | +1 |
-
-![accuracy with CIs](results/fig_accuracy_ci.png)
-![failure modes](results/fig_failure_modes.png)
-![cost delta](results/fig_cost_delta.png)
-
-### Continuous-learning loop (2 real cycles)
-
-`make loop` harvested live traces with the current model, labeled them, trained an incremental
-SFT+DPO, and ran the regression gate. The registry recorded one promotion and one rollback:
-
-| cycle | version | decision | incumbent → candidate accuracy | cost change | gate reasons |
-|---|---|---|---|---|---|
-| 1 | v1 | **promote** | 0.600 → 0.900 | −45.8% | accuracy improved; no mode regression; cost fell |
-| 2 | v2 | **rollback** | 0.600 → 0.000 | +35.3% | accuracy did not improve; `missing_join` +6 and `bad_aggregation` +7 exceeded threshold; cost rose 35.3% > 25% limit |
-
-Cycle 2 was a **deliberately degraded** cycle (inverted DPO preferences + corrupted SFT
-targets) used to prove the gate rolls back a bad candidate. Final promoted version: **v1**.
-
-**Drift** (`drift.py`, train traces vs cycle-2 live traces)
-
-| feature | type | PSI | KL |
-|---|---|---|---|
-| task category | categorical | 8.314 | 8.314 |
-| failure mode | categorical | 0.361 | 0.361 |
-| SQL length | numeric | 0.241 | 0.241 |
-| token count | numeric | 0.269 | 0.269 |
-
-Max PSI 8.31 → **drift detected** (threshold 0.2). The live set is the 20-task regression
-suite, so its task-category mix differs sharply from the full 97-task training corpus; the
-numeric features (SQL length, token count) are far closer.
-
----
-
-## Limitations and next steps
-
-- **Model size.** This build ran the `cpu_apple` tier: Qwen2.5-0.5B with LoRA. A 0.5B model
-  solves only ~43% of the training tasks even with repairs, so there are just 42 SFT examples
-  and 121 DPO pairs. On a `cuda_24gb` box the same code trains Qwen2.5-7B with QLoRA, where the
-  post-training signal should be far stronger.
-- **Post-training was neutral here.** With so few correct traces, SFT mainly memorizes tasks
-  the base model already solved; DPO sharpened preferences without improving held-out
-  execution accuracy. The honest reading is that the *pipeline* works end to end (traces →
-  reward → pairs → training → gated promotion) while the *headline lift* needs a larger base
-  model and more data.
-- **Synthetic warehouse.** The 6-table, ~54k-row warehouse is deterministic and synthetic;
-  real warehouse quirks (dirty joins, NULL semantics, cost-heavy queries) are only partially
-  represented.
-- **Small eval set.** 20 held-out tasks give ±0.2-wide accuracy CIs, so only large effects are
-  detectable. The continuous-learning gate therefore runs on a larger live/regression set than
-  the headline eval.
-- **Apple-Silicon MPS.** Batched generation on MPS leaks allocator memory across variable
-  sequence lengths, so this build uses CPU; vLLM is the intended path on CUDA.
-- **TRL fused head.** TRL 1.x requires a Triton kernel for SFT/DPO; `trl_patches.py` provides a
-  pure-PyTorch, autograd-capable replacement so training runs on CPU/Mac.
-
-Next steps: raise `samples-per-task` / task count to grow the correct-trace pool, add
-execution-guided decoding, run the regression gate against a larger live sample, and deploy
-the Prometheus `/metrics` endpoint next to the HTML dashboard.
-
-See `results/README.md` for a description of every artifact file.
+- Training on a model's own correct answers mostly teaches it what it already knows. I need harder tasks that it sometimes solves,
+  not more attempts at easy ones.
+- A gate has to be tested in both directions. Mine blocked the bad model, and it would also have kept it forever.
+- A public benchmark changed my view of the project: 55% on my own database became 6% on databases I didn't design.

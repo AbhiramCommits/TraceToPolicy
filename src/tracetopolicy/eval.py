@@ -143,6 +143,7 @@ def aggregate(per_task: list[dict]) -> dict:
         "mean_latency_ms_per_task": float(np.mean(latency)) if n else 0.0,
         "cost_per_task": float(np.mean(tokens)) if n else 0.0,
         "failure_modes": modes,
+        "task_outcomes": {r["task_id"]: r["final_failure_mode"] for r in per_task},
     }
 
 
