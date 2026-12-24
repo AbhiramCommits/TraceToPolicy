@@ -12,7 +12,7 @@ import random
 
 import numpy as np
 
-from .model_config import resolve_model_config
+from .model_config import resolve_model_config, torch_dtype
 from .training_utils import (
     load_yaml,
     make_dataset,
@@ -66,7 +66,7 @@ def main(config_path: str = "configs/sft.yaml") -> dict:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    dtype = torch.float16 if mcfg.device == "cuda" else torch.float32
+    dtype = torch_dtype(mcfg.device)
     model_kwargs: dict = {"trust_remote_code": True, "dtype": dtype}
     if load_in_4bit and mcfg.device == "cuda":
         from transformers import BitsAndBytesConfig
@@ -74,7 +74,7 @@ def main(config_path: str = "configs/sft.yaml") -> dict:
         model_kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_compute_dtype=dtype,
         )
         model_kwargs["device_map"] = "auto"
     model = AutoModelForCausalLM.from_pretrained(mcfg.base_model, **model_kwargs)
@@ -103,8 +103,8 @@ def main(config_path: str = "configs/sft.yaml") -> dict:
         seed=seed,
         data_seed=seed,
         max_length=max_seq_length,
-        bf16=False,
-        fp16=(mcfg.device == "cuda"),
+        bf16=torch_dtype(mcfg.device) == torch.bfloat16,
+        fp16=torch_dtype(mcfg.device) == torch.float16,
         gradient_checkpointing=False,
         use_cpu=(mcfg.device == "cpu"),
         dataloader_num_workers=0,

@@ -1,52 +1,54 @@
+import pytest
+
 from tracetopolicy.loop import DEFAULT_THRESHOLDS, gate
 
 
-def metrics(acc, modes=None, cost=100.0):
-    return {
-        "accuracy_final": acc,
-        "cost_per_task": cost,
-        "failure_modes": modes or {"correct": 5, "wrong_filter": 5},
-    }
+def decide(before, after, tokens=(100.0, 100.0)):
+    """Outcomes are one letter per task: c is correct, anything else is a way to fail."""
+    models = []
+    for outcomes, mean_tokens in zip((before, after), tokens, strict=True):
+        models.append(
+            {
+                "accuracy_final": outcomes.count("c") / len(outcomes),
+                "mean_tokens_per_task": mean_tokens,
+                "task_outcomes": {i: "correct" if o == "c" else o for i, o in enumerate(outcomes)},
+            }
+        )
+    return gate(*models, DEFAULT_THRESHOLDS)
 
 
-def test_gate_promotes_on_improvement():
-    prev = metrics(0.5)
-    new = metrics(0.7)
-    promote, reasons, details = gate(prev, new, DEFAULT_THRESHOLDS)
-    assert promote
-    assert details["accuracy_delta"] > 0
-    assert any("improved" in r for r in reasons)
+def test_better_model_is_promoted():
+    promote, reasons, details = decide("ccccxxxx", "ccccccxx")
+    assert promote and "improved" in reasons[0]
+    assert details["accuracy_delta"] == 0.25
 
 
-def test_gate_rolls_back_on_no_improvement():
-    prev = metrics(0.7)
-    new = metrics(0.7)
-    promote, reasons, _ = gate(prev, new, DEFAULT_THRESHOLDS)
-    assert not promote
-    assert any("did not improve" in r for r in reasons)
+@pytest.mark.parametrize("after", ["ccccxxxx", "xxxxcccc", "cccxxxxx", "xxxxxxxx"])
+def test_equal_or_worse_model_is_refused(after):
+    promote, reasons, _ = decide("ccccxxxx", after)
+    assert not promote and "did not improve" in reasons[0]
 
 
-def test_gate_rolls_back_on_mode_regression():
-    prev = metrics(0.5, modes={"correct": 5, "wrong_filter": 2, "syntax_error": 1})
-    new = metrics(0.8, modes={"correct": 8, "wrong_filter": 8, "syntax_error": 1})
-    promote, reasons, details = gate(prev, new, DEFAULT_THRESHOLDS)
-    assert not promote
-    assert details["mode_regressions"]
-    assert any("failure-mode regressions" in r for r in reasons)
+def test_better_model_that_breaks_three_tasks_the_same_way_is_refused():
+    promote, reasons, details = decide("ccccxxxxxx", "cyyycccccc")
+    assert not promote and details["broken_tasks"] == {"y": 3}
+    assert reasons == ["too many solved tasks now fail: {'y': 3}"]
 
 
-def test_gate_rolls_back_on_cost_blowup():
-    prev = metrics(0.5, cost=100.0)
-    new = metrics(0.7, cost=200.0)
-    promote, reasons, details = gate(prev, new, DEFAULT_THRESHOLDS)
-    assert not promote
-    assert details["cost_rise_pct"] > 25
-    assert any("cost per task rose" in r for r in reasons)
+def test_a_failure_that_only_changes_its_kind_is_not_a_regression():
+    assert decide("cxxxxxxx", "ccyyyyyy")[0]
 
 
-def test_gate_allows_small_cost_rise():
-    prev = metrics(0.5, cost=100.0)
-    new = metrics(0.7, cost=110.0)
-    promote, _, details = gate(prev, new, DEFAULT_THRESHOLDS)
-    assert promote
-    assert details["cost_rise_pct"] == 10.0
+def test_cost_is_counted_per_solved_task():
+    assert decide("ccxxxxxx", "ccccxxxx", tokens=(100, 190))[0]  # twice the answers
+    promote, reasons, _ = decide("ccccxxxx", "cccccxxx", tokens=(100, 190))
+    assert not promote and "tokens per solved task rose 52.0%" in reasons[0]
+
+
+def test_a_model_that_solves_nothing_can_be_replaced():
+    assert decide("xxxxxxxx", "ccccyyyy", tokens=(50, 500))[0]
+
+
+def test_models_must_have_seen_the_same_tasks():
+    with pytest.raises(ValueError, match="same tasks"):
+        decide("cc", "ccc")

@@ -1,7 +1,6 @@
-# results/ — measured artifacts
+# Result files
 
-Every file here is produced by an actual run of the pipeline on the hardware
-recorded in the model cards. Nothing is hand-written.
+Measured with Qwen2.5-7B-Instruct on an NVIDIA A40.
 
 | file | produced by | what it contains |
 |---|---|---|
@@ -15,6 +14,8 @@ recorded in the model cards. Nothing is hand-written.
 | `fig_cost_delta.png` | `make eval` | token and latency cost deltas versus baseline |
 | `loop_history.json` | `make loop` | one record per continuous-learning cycle: gate decision, reasons, gate details, drift, datasets, model cards |
 | `loop/cycle*_sft_log.json`, `loop/cycle*_dpo_log.json` | `make loop` | per-cycle training logs |
+| `gate_matrix.json` | `scripts/gate_matrix.py` | the gate's decision for every pair of five models, with their scores on the development tasks |
+| `bird/report.json` | `python -m tracetopolicy.bird eval` | scores on BIRD mini-dev, with the SQL written for each question |
 | `drift.json` | drift stage | PSI/KL between training and live trace distributions per feature |
 | `dashboard.html` | `make dashboard` | static, self-contained dashboard rendered from the registry and eval history |
 

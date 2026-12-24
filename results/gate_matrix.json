@@ -1,0 +1,403 @@
+{
+  "base_model": "Qwen/Qwen2.5-7B-Instruct",
+  "tasks": 21,
+  "metrics": {
+    "base": {
+      "n_tasks": 21,
+      "accuracy_turn1": 0.5238095238095238,
+      "accuracy_final": 0.5714285714285714,
+      "turns_to_success": 1.0833333333333333,
+      "num_solved": 12,
+      "guardrail_violation_rate": 0.03571428571428571,
+      "tool_call_accuracy": 0.9642857142857143,
+      "mean_tokens_per_task": 469.6190476190476,
+      "mean_latency_ms_per_task": 1885.6125245358617,
+      "cost_per_task": 469.6190476190476,
+      "failure_modes": {
+        "correct": 12,
+        "syntax_error": 0,
+        "wrong_table": 0,
+        "missing_join": 0,
+        "bad_aggregation": 1,
+        "wrong_filter": 7,
+        "empty_result": 1,
+        "timeout": 0,
+        "guardrail_block": 0
+      },
+      "task_outcomes": {
+        "t0011": "correct",
+        "t0018": "correct",
+        "t0030": "correct",
+        "t0033": "wrong_filter",
+        "t0046": "correct",
+        "t0063": "correct",
+        "t0071": "bad_aggregation",
+        "t0073": "empty_result",
+        "t0096": "wrong_filter",
+        "t0097": "wrong_filter",
+        "t0102": "wrong_filter",
+        "t0104": "correct",
+        "t0106": "correct",
+        "t0112": "wrong_filter",
+        "t0114": "correct",
+        "t0115": "correct",
+        "t0126": "correct",
+        "t0129": "correct",
+        "t0130": "correct",
+        "t0131": "wrong_filter",
+        "t0133": "wrong_filter"
+      }
+    },
+    "sft": {
+      "n_tasks": 21,
+      "accuracy_turn1": 0.5714285714285714,
+      "accuracy_final": 0.5714285714285714,
+      "turns_to_success": 1.0,
+      "num_solved": 12,
+      "guardrail_violation_rate": 0.0,
+      "tool_call_accuracy": 1.0,
+      "mean_tokens_per_task": 442.85714285714283,
+      "mean_latency_ms_per_task": 2231.273751595013,
+      "cost_per_task": 442.85714285714283,
+      "failure_modes": {
+        "correct": 12,
+        "syntax_error": 0,
+        "wrong_table": 0,
+        "missing_join": 0,
+        "bad_aggregation": 1,
+        "wrong_filter": 7,
+        "empty_result": 1,
+        "timeout": 0,
+        "guardrail_block": 0
+      },
+      "task_outcomes": {
+        "t0011": "correct",
+        "t0018": "correct",
+        "t0030": "correct",
+        "t0033": "wrong_filter",
+        "t0046": "correct",
+        "t0063": "correct",
+        "t0071": "bad_aggregation",
+        "t0073": "wrong_filter",
+        "t0096": "wrong_filter",
+        "t0097": "wrong_filter",
+        "t0102": "empty_result",
+        "t0104": "wrong_filter",
+        "t0106": "correct",
+        "t0112": "correct",
+        "t0114": "correct",
+        "t0115": "correct",
+        "t0126": "correct",
+        "t0129": "correct",
+        "t0130": "correct",
+        "t0131": "wrong_filter",
+        "t0133": "wrong_filter"
+      }
+    },
+    "dpo": {
+      "n_tasks": 21,
+      "accuracy_turn1": 0.5238095238095238,
+      "accuracy_final": 0.5714285714285714,
+      "turns_to_success": 1.0833333333333333,
+      "num_solved": 12,
+      "guardrail_violation_rate": 0.0,
+      "tool_call_accuracy": 1.0,
+      "mean_tokens_per_task": 408.3809523809524,
+      "mean_latency_ms_per_task": 1275.533542657892,
+      "cost_per_task": 408.3809523809524,
+      "failure_modes": {
+        "correct": 12,
+        "syntax_error": 0,
+        "wrong_table": 0,
+        "missing_join": 1,
+        "bad_aggregation": 1,
+        "wrong_filter": 5,
+        "empty_result": 2,
+        "timeout": 0,
+        "guardrail_block": 0
+      },
+      "task_outcomes": {
+        "t0011": "correct",
+        "t0018": "correct",
+        "t0030": "wrong_filter",
+        "t0033": "wrong_filter",
+        "t0046": "correct",
+        "t0063": "correct",
+        "t0071": "bad_aggregation",
+        "t0073": "empty_result",
+        "t0096": "missing_join",
+        "t0097": "wrong_filter",
+        "t0102": "empty_result",
+        "t0104": "correct",
+        "t0106": "correct",
+        "t0112": "correct",
+        "t0114": "correct",
+        "t0115": "correct",
+        "t0126": "correct",
+        "t0129": "correct",
+        "t0130": "correct",
+        "t0131": "wrong_filter",
+        "t0133": "wrong_filter"
+      }
+    },
+    "cycle1": {
+      "n_tasks": 21,
+      "accuracy_turn1": 0.5714285714285714,
+      "accuracy_final": 0.5714285714285714,
+      "turns_to_success": 1.0,
+      "num_solved": 12,
+      "guardrail_violation_rate": 0.0,
+      "tool_call_accuracy": 1.0,
+      "mean_tokens_per_task": 358.3809523809524,
+      "mean_latency_ms_per_task": 2072.999444501918,
+      "cost_per_task": 358.3809523809524,
+      "failure_modes": {
+        "correct": 12,
+        "syntax_error": 0,
+        "wrong_table": 0,
+        "missing_join": 0,
+        "bad_aggregation": 1,
+        "wrong_filter": 7,
+        "empty_result": 1,
+        "timeout": 0,
+        "guardrail_block": 0
+      },
+      "task_outcomes": {
+        "t0011": "correct",
+        "t0018": "correct",
+        "t0030": "correct",
+        "t0033": "wrong_filter",
+        "t0046": "correct",
+        "t0063": "correct",
+        "t0071": "bad_aggregation",
+        "t0073": "wrong_filter",
+        "t0096": "wrong_filter",
+        "t0097": "wrong_filter",
+        "t0102": "empty_result",
+        "t0104": "correct",
+        "t0106": "wrong_filter",
+        "t0112": "correct",
+        "t0114": "correct",
+        "t0115": "correct",
+        "t0126": "wrong_filter",
+        "t0129": "correct",
+        "t0130": "correct",
+        "t0131": "wrong_filter",
+        "t0133": "correct"
+      }
+    },
+    "corrupted": {
+      "n_tasks": 21,
+      "accuracy_turn1": 0.0,
+      "accuracy_final": 0.0,
+      "turns_to_success": 0.0,
+      "num_solved": 0,
+      "guardrail_violation_rate": 0.0,
+      "tool_call_accuracy": 1.0,
+      "mean_tokens_per_task": 252.61904761904762,
+      "mean_latency_ms_per_task": 169.18169797974684,
+      "cost_per_task": 252.61904761904762,
+      "failure_modes": {
+        "correct": 0,
+        "syntax_error": 0,
+        "wrong_table": 0,
+        "missing_join": 8,
+        "bad_aggregation": 11,
+        "wrong_filter": 2,
+        "empty_result": 0,
+        "timeout": 0,
+        "guardrail_block": 0
+      },
+      "task_outcomes": {
+        "t0011": "wrong_filter",
+        "t0018": "bad_aggregation",
+        "t0030": "missing_join",
+        "t0033": "missing_join",
+        "t0046": "bad_aggregation",
+        "t0063": "bad_aggregation",
+        "t0071": "bad_aggregation",
+        "t0073": "bad_aggregation",
+        "t0096": "missing_join",
+        "t0097": "wrong_filter",
+        "t0102": "missing_join",
+        "t0104": "bad_aggregation",
+        "t0106": "bad_aggregation",
+        "t0112": "missing_join",
+        "t0114": "missing_join",
+        "t0115": "missing_join",
+        "t0126": "bad_aggregation",
+        "t0129": "bad_aggregation",
+        "t0130": "bad_aggregation",
+        "t0131": "missing_join",
+        "t0133": "bad_aggregation"
+      }
+    }
+  },
+  "decisions": [
+    {
+      "incumbent": "base",
+      "candidate": "sft",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "base",
+      "candidate": "dpo",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "base",
+      "candidate": "cycle1",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "base",
+      "candidate": "corrupted",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.000)",
+        "too many solved tasks now fail: {'bad_aggregation': 8, 'missing_join': 3}"
+      ]
+    },
+    {
+      "incumbent": "sft",
+      "candidate": "base",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "sft",
+      "candidate": "dpo",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "sft",
+      "candidate": "cycle1",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "sft",
+      "candidate": "corrupted",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.000)",
+        "too many solved tasks now fail: {'bad_aggregation': 7, 'missing_join': 4}"
+      ]
+    },
+    {
+      "incumbent": "dpo",
+      "candidate": "base",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "dpo",
+      "candidate": "sft",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "dpo",
+      "candidate": "cycle1",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "dpo",
+      "candidate": "corrupted",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.000)",
+        "too many solved tasks now fail: {'bad_aggregation': 8, 'missing_join': 3}"
+      ]
+    },
+    {
+      "incumbent": "cycle1",
+      "candidate": "base",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)",
+        "tokens per solved task rose 31.0% (limit 25.0%)"
+      ]
+    },
+    {
+      "incumbent": "cycle1",
+      "candidate": "sft",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "cycle1",
+      "candidate": "dpo",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.571)"
+      ]
+    },
+    {
+      "incumbent": "cycle1",
+      "candidate": "corrupted",
+      "promote": false,
+      "reasons": [
+        "final accuracy did not improve (0.571 -> 0.000)",
+        "too many solved tasks now fail: {'bad_aggregation': 7, 'missing_join': 4}"
+      ]
+    },
+    {
+      "incumbent": "corrupted",
+      "candidate": "base",
+      "promote": true,
+      "reasons": [
+        "final accuracy improved 0.000 -> 0.571"
+      ]
+    },
+    {
+      "incumbent": "corrupted",
+      "candidate": "sft",
+      "promote": true,
+      "reasons": [
+        "final accuracy improved 0.000 -> 0.571"
+      ]
+    },
+    {
+      "incumbent": "corrupted",
+      "candidate": "dpo",
+      "promote": true,
+      "reasons": [
+        "final accuracy improved 0.000 -> 0.571"
+      ]
+    },
+    {
+      "incumbent": "corrupted",
+      "candidate": "cycle1",
+      "promote": true,
+      "reasons": [
+        "final accuracy improved 0.000 -> 0.571"
+      ]
+    }
+  ]
+}

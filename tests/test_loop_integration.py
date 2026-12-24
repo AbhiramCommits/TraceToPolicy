@@ -23,25 +23,18 @@ def test_run_cycles_promote_then_rollback(tmp_path, monkeypatch):
     monkeypatch.setattr(train_sft, "main", lambda cfg: {"stage": "sft", "wall_clock_minutes": 0.0})
     monkeypatch.setattr(train_dpo, "main", lambda cfg: {"stage": "dpo", "wall_clock_minutes": 0.0})
 
+    calls = []
+
     def fake_eval(base, adapter, con, tasks, cfg, seed):
-        if adapter is None:
-            m = {
-                "accuracy_final": 0.5,
-                "failure_modes": {"correct": 10, "wrong_filter": 5},
-                "cost_per_task": 100.0,
-            }
-        elif "cycle2" in adapter:
-            m = {
-                "accuracy_final": 0.2,
-                "failure_modes": {"correct": 4, "missing_join": 8},
-                "cost_per_task": 160.0,
-            }
-        else:
-            m = {
-                "accuracy_final": 0.9,
-                "failure_modes": {"correct": 18, "wrong_filter": 2},
-                "cost_per_task": 60.0,
-            }
+        calls.append((adapter, {t["task_id"] for t in tasks}))
+        share = 0.5 if adapter is None else 0.2 if "cycle2" in adapter else 0.9
+        solved = int(len(tasks) * share)
+        modes = ["correct"] * solved + ["wrong_filter"] * (len(tasks) - solved)
+        m = {
+            "accuracy_final": solved / len(tasks),
+            "mean_tokens_per_task": 100.0,
+            "task_outcomes": dict(zip([t["task_id"] for t in tasks], modes, strict=True)),
+        }
         return {"metrics": m, "per_task": []}
 
     monkeypatch.setattr(loop, "_eval_adapter", fake_eval)
@@ -59,3 +52,13 @@ def test_run_cycles_promote_then_rollback(tmp_path, monkeypatch):
     assert out["final_current"] == "v1"
     assert "improved" in out["cycles"][0]["reasons"][0]
     assert any("did not improve" in r for r in out["cycles"][1]["reasons"])
+    # The gate uses the dev split, never the tasks the candidate trained on.
+    assert all(ids == set(get_splits()["dev"]) for _, ids in calls)
+    # After a promotion the promoted adapter is the incumbent, not the base model.
+    incumbents = [adapter for adapter, _ in calls[::2]]
+    assert incumbents[0] is None
+    assert "cycle1" in incumbents[1]
+
+    # A later run starts at a new number, so the promoted model's files stay as they are.
+    later = loop.run_cycles(cycles=1)["cycles"][0]
+    assert later["version"] == "v3" and "cycle3" in later["candidate_adapter"]

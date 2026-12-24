@@ -75,3 +75,30 @@ def test_agent_harvest_writes_jsonl(tmp_path):
     assert out.exists()
     assert summary["records"] == 2
     assert summary["task_solve_rate"] == 1.0
+
+
+def test_evaluation_mode_never_uses_the_gold_answer():
+    con = _conn()
+    # The first query runs but is wrong. Without gold feedback it is the final answer.
+    gen = ScriptedGenerator(["SELECT country FROM customers", "SELECT name FROM customers"])
+    agent = NL2SQLAgent(gen, con, max_turns=3, gold_feedback=False)
+    gold = {"t1": run_sql(con, TASK["gold_sql"])}
+    recs = agent.run_tasks([TASK], gold)
+    assert len(recs) == 1
+    assert recs[0].correct is False
+
+
+def test_evaluation_mode_still_repairs_errors_and_empty_results():
+    con = _conn()
+    gen = ScriptedGenerator(
+        [
+            "SELECT * FROM nope",
+            "SELECT name FROM customers WHERE country = 'FR'",
+            "SELECT name FROM customers",
+        ]
+    )
+    agent = NL2SQLAgent(gen, con, max_turns=3, gold_feedback=False)
+    gold = {"t1": run_sql(con, TASK["gold_sql"])}
+    recs = agent.run_tasks([TASK], gold)
+    assert [r.correct for r in recs] == [False, False, True]
+    assert "expected answer" not in recs[-1].prompt[-1]["content"]

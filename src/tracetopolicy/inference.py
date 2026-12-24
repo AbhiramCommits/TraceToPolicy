@@ -12,6 +12,8 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+from .model_config import torch_dtype
+
 
 @dataclass
 class Generation:
@@ -87,8 +89,10 @@ class HFGenerator(Generator):
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"
+        # Cut long prompts at the start: the question and the answer cue are at the end.
+        self.tokenizer.truncation_side = "left"
 
-        dtype = torch.float16 if device in ("cuda", "mps") else torch.float32
+        dtype = torch_dtype(device)
         kwargs: dict = {"trust_remote_code": True, "dtype": dtype}
         if load_in_4bit and device == "cuda":
             from transformers import BitsAndBytesConfig
@@ -96,7 +100,7 @@ class HFGenerator(Generator):
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.float16,
+                bnb_4bit_compute_dtype=dtype,
             )
             kwargs["device_map"] = "auto"
         self.model = AutoModelForCausalLM.from_pretrained(model_name, **kwargs)

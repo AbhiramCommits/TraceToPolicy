@@ -90,11 +90,11 @@ _TIERS: dict[str, dict] = {
         lora_alpha=16,
         lora_dropout=0.05,
         max_steps_sft=60,
-        max_steps_dpo=30,
+        max_steps_dpo=12,
         per_device_batch_size=2,
         grad_accum=2,
         learning_rate_sft=3e-4,
-        learning_rate_dpo=1e-4,
+        learning_rate_dpo=1e-5,
         max_seq_length=768,
         max_new_tokens=96,
         notes="CPU / Apple Silicon: 0.5B with LoRA, reduced steps.",
@@ -134,7 +134,8 @@ def _detect_tier() -> str:
 
         if torch.cuda.is_available():
             total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-            return "cuda_24gb" if total_gb >= 24 else "cuda_small"
+            # 24 GB cards report slightly less than 24 GiB.
+            return "cuda_24gb" if total_gb >= 22 else "cuda_small"
         if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
             return "cpu_apple"
     except Exception:
@@ -186,6 +187,15 @@ def resolve_model_config(force_tier: str | None = None) -> ModelConfig:
         notes=spec["notes"],
         fallbacks=fallbacks,
     )
+
+
+def torch_dtype(device: str):
+    """bfloat16 on GPUs that support it, else float16; float32 on CPU."""
+    import torch
+
+    if device == "cuda":
+        return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    return torch.float16 if device == "mps" else torch.float32
 
 
 def hardware_summary() -> dict:

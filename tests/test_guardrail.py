@@ -73,3 +73,11 @@ def test_classify_failure_empty_and_missing_join():
     wrong = QueryResult(ok=True, rows=[(1,)])
     gold = "SELECT c.name FROM customers c JOIN orders o ON c.customer_id = o.customer_id"
     assert classify_failure("SELECT name FROM customers", wrong, gold, False) == "missing_join"
+
+
+def test_replace_function_is_allowed_but_replace_statement_is_not():
+    assert check_select_only("SELECT REPLACE(name, ' ', '') FROM customers")[0]
+    assert check_select_only("SELECT replace (name, ' ', '') FROM customers", "sqlite")[0]
+    assert not check_select_only("REPLACE INTO customers VALUES (1)", "sqlite")[0]
+    assert not check_select_only("CREATE OR REPLACE TABLE t AS SELECT 1")[0]
+    assert not check_select_only("WITH x AS (SELECT 1) REPLACE INTO t SELECT * FROM x")[0]
